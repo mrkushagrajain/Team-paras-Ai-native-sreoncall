@@ -12,6 +12,11 @@ const llm = require("./llm-client");
 const actions = require("./actions");
 const learning = require("./learning");
 
+// Evidence-diversity gate for submit_hypothesis (Fix A): "history" is excluded on purpose — a
+// prior-incident lookup is advisory pattern-matching, not fresh observation of *this* incident,
+// and shouldn't let the agent satisfy the gate without checking anything live.
+const LIVE_SOURCES = new Set(["metric", "log", "trace", "flag"]);
+
 const SYSTEM_PROMPT = `You are an SRE investigating a live anomaly in a production-like system.
 You do NOT know the cause in advance. Gather evidence with the tools before concluding.
 
@@ -29,6 +34,9 @@ Rules:
   substitute for looking at the actual error/latency/log/trace evidence.
 - Investigate efficiently. Once you have enough independent evidence to support a confident
   root cause, call submit_hypothesis. Don't call tools you don't need.
+- submit_hypothesis is REJECTED — not just discouraged — if your evidence array cites fewer
+  than 2 independent live source types (metric, log, trace, flag). Diversify before concluding;
+  don't re-cite the same source twice.
 - When recommending actions, prefer the smallest reversible fix first (e.g. toggling off a
   fault flag) over a code-level fix, unless the evidence shows the issue isn't flag-related.
 - Any block marked "ADVISORY CONTEXT ONLY" describes outcomes of PAST incidents on this same
@@ -104,6 +112,31 @@ const TOOL_DEFS = [
         serviceName: { type: "string" },
         limit: { type: "number", description: "default 5" },
       },
+    },
+  },
+  {
+    name: "propose_signal_type",
+    description:
+      "Mid-investigation only, NOT terminal: propose that a metric you've queried and found " +
+      "anomalous — but which isn't one of detector.js's 5 built-in watched families (error_rate, " +
+      "latency_p95, cpu, memory, traffic_volume) — become a permanently-watched signal going " +
+      "forward. Drafts a PR for human review; never activates anything itself. Use this the " +
+      "moment you notice a metric worth watching beyond this one incident, then keep " +
+      "investigating normally.",
+    parameters: {
+      type: "object",
+      properties: {
+        signal_type: {
+          type: "string",
+          description: "Short, unique name for this signal (e.g. \"queue_depth\"). Must not collide with an existing built-in or already-proposed signal type.",
+        },
+        promql: { type: "string", description: "The exact PromQL you ran via query_metric/query_metric_range that showed the anomaly." },
+        entity_label: { type: "string", enum: ["service_name", "container_name"] },
+        direction: { type: "string", enum: ["rise", "drop"], description: "Whether a bad value is higher or lower than baseline." },
+        observed_value: { type: "string", description: "The specific value you observed that made this worth watching." },
+        rationale: { type: "string", description: "Why this metric is worth permanently watching, not just relevant to this one incident." },
+      },
+      required: ["signal_type", "promql", "entity_label", "direction", "observed_value", "rationale"],
     },
   },
   {
@@ -188,6 +221,36 @@ async function executeTool(name, args, incidentId, turn) {
       case "get_incident_history":
         output = store.listIncidents({ service: args.serviceName, limit: args.limit || 5 });
         break;
+      case "propose_signal_type": {
+        // Hardcoded, not imported: rca-agent.js must never require detector.js (hard-fail
+        // boundary — see the top-of-file note). Keep this list in sync with detector.js's
+        // SIGNALS keys by hand; it only guards against an agent picking a name that already
+        // exists, not a live coupling to the detector's own config.
+        const BUILTIN_SIGNAL_KEYS = new Set(["error_rate", "latency_p95", "cpu", "memory", "traffic_volume"]);
+        if (BUILTIN_SIGNAL_KEYS.has(args.signal_type)) {
+          output = { error: `signal_type "${args.signal_type}" collides with a built-in SIGNALS key — pick a different, more specific name.` };
+          break;
+        }
+        const proposal = actions.createProposal(incidentId, {
+          type: "propose_signal_type",
+          risk_level: "low",
+          description: `New signal type "${args.signal_type}" (${args.direction} on ${args.entity_label}): ${args.rationale}`,
+          signal_type: args.signal_type,
+          promql: args.promql,
+          entity_label: args.entity_label,
+          direction: args.direction,
+          observed_value: args.observed_value,
+          rationale: args.rationale,
+        });
+        const decision = actions.determineAction(proposal.autonomy_mode, proposal.risk_level, proposal.approval_threshold);
+        if (decision === "execute") {
+          const result = await actions.executeProposal(incidentId, proposal, "agent (auto)");
+          output = { proposal_id: proposal.id, status: "executed", result };
+        } else {
+          output = { proposal_id: proposal.id, status: "pending_approval" };
+        }
+        break;
+      }
       default:
         output = { error: `unknown tool ${name}` };
     }
@@ -237,6 +300,45 @@ async function runLoop(incidentId, messages) {
 
     let submitted = null;
     for (const tc of tool_calls) {
+      if (tc.name === "submit_hypothesis") {
+        const evidence = Array.isArray(tc.arguments?.evidence) ? tc.arguments.evidence : [];
+        const liveSources = new Set(evidence.map((e) => e.source).filter((s) => LIVE_SOURCES.has(s)));
+        if (liveSources.size < 2) {
+          const list = evidence.map((e) => e.source).join(", ") || "none";
+          const errorMsg =
+            `submit_hypothesis rejected: evidence cites only ${liveSources.size} live source ` +
+            `type(s) (${list}). Cite at least 2 independent types — metric, log, trace, or flag — ` +
+            `before concluding. A repeated metric query doesn't count twice.`;
+          store.appendEvent(incidentId, {
+            type: "tool_call",
+            turn,
+            tool: tc.name,
+            input: tc.arguments,
+            output_summary: `REJECTED: ${errorMsg}`,
+          });
+          messages.push({
+            role: "tool",
+            tool_call_id: tc.id,
+            content: JSON.stringify({ error: errorMsg }),
+          });
+          continue;
+        }
+        store.appendEvent(incidentId, {
+          type: "tool_call",
+          turn,
+          tool: tc.name,
+          input: tc.arguments,
+          output_summary: JSON.stringify({ accepted: true }),
+        });
+        messages.push({
+          role: "tool",
+          tool_call_id: tc.id,
+          content: JSON.stringify({ accepted: true }),
+        });
+        submitted = { turn, args: tc.arguments };
+        continue;
+      }
+
       const result = await executeTool(tc.name, tc.arguments, incidentId, turn);
       const toolContent = JSON.stringify(result);
       messages.push({
@@ -244,7 +346,6 @@ async function runLoop(incidentId, messages) {
         tool_call_id: tc.id,
         content: toolContent.length > 4000 ? toolContent.slice(0, 4000) + "…(truncated)" : toolContent,
       });
-      if (tc.name === "submit_hypothesis") submitted = { turn, args: tc.arguments };
     }
 
     if (submitted) {

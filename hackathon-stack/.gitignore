@@ -5,3 +5,8 @@
 .env.*.local
 node_modules/
 .DS_Store
+
+# Scratch output from the rca/incident-postmortem Claude Code skills — team drafting tools,
+# not part of the graded prototype.
+.claude/reports/
+prototype/cli.log

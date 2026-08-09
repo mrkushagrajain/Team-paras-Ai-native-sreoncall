@@ -360,6 +360,101 @@ async function buildAlertRulePR(incidentId, payload) {
   }
 }
 
+// Parallel to buildLearnedAlertRuleYaml/buildAlertRulePR, but for a brand-new signal type the
+// agent noticed mid-investigation (not one of detector.js's 5 built-in SIGNALS families).
+function buildSignalTypeYaml(incidentId, payload) {
+  const promql = String(payload.promql || "").replace(/'/g, "''");
+  return [
+    "# Proposed new signal type — the agent noticed an anomalous metric mid-investigation that",
+    "# isn't one of detector.js's built-in SIGNALS families.",
+    "#",
+    "# THIS FILE IS A PROPOSAL FOR HUMAN REVIEW, NOT A LIVE SIGNAL. detector.js does not read this",
+    "# directory — activating it requires a human to run scripts/activate-alert-rule.js against",
+    "# this incident's proposal. Merging this PR only records that a human reviewed the proposed",
+    "# query; it does not turn detection on by itself.",
+    `signal_type: ${payload.signal_type}`,
+    `entity_label: ${payload.entity_label}`,
+    `direction: ${payload.direction}`,
+    `promql: '${promql}'`,
+    `observed_value: ${payload.observed_value}`,
+    `source_incident: "${incidentId}"`,
+    "rationale: |",
+    `  ${payload.rationale}`,
+    "",
+  ].join("\n");
+}
+
+function buildSignalTypePrBody(incidentId, payload) {
+  return [
+    `## Proposed new signal type: ${payload.signal_type}`,
+    "",
+    `**Triggering incident:** ${incidentId}`,
+    "",
+    `**Query:** \`${payload.promql}\``,
+    `**Entity label:** ${payload.entity_label} · **Direction:** ${payload.direction}`,
+    "",
+    `**Observed value:** ${payload.observed_value}`,
+    "",
+    `**Rationale:** ${payload.rationale}`,
+    "",
+    "**This PR does not turn detection on.** `detector.js` does not read `remediations/signal-" +
+      "types/` — activating this signal requires a human to run `scripts/activate-alert-rule.js` " +
+      "against this proposal. Merging here only records human review of the proposed query.",
+    "",
+    "_Opened automatically by the incident-response agent the instant it noticed a metric worth " +
+      "permanently watching, mid-investigation. Merging is a human decision; opening the PR is " +
+      "treated as a safe, reversible action, same as a code-fix or alert-rule PR._",
+  ].join("\n");
+}
+
+// Parallel to buildAlertRulePR: same git plumbing, but the artifact is a proposed *new* signal
+// type (agent-noticed metric, no prior SIGNALS entry) rather than a threshold rule for an
+// existing one. Reuses the module-level run/runCapture/slugify helpers above.
+async function buildSignalTypePR(incidentId, payload) {
+  const slug = slugify(payload.signal_type);
+  const branch = `incident/${incidentId}-signal-type`;
+
+  const signalTypePath = path.join(REPO_ROOT, "remediations", "signal-types", `${slug}.yaml`);
+  fs.mkdirSync(path.dirname(signalTypePath), { recursive: true });
+  fs.writeFileSync(signalTypePath, buildSignalTypeYaml(incidentId, payload));
+
+  const prTitle = `Proposed new signal type: ${payload.signal_type} (${incidentId})`;
+  const prBody = buildSignalTypePrBody(incidentId, payload);
+
+  try {
+    run("git", ["fetch", "origin", "main"]);
+    run("git", ["checkout", "-B", branch, "origin/main"]);
+    run("git", ["add", "remediations"]);
+    const diff = runCapture("git", ["diff", "--cached", "--stat"]);
+    if (!diff.trim()) {
+      return { success: false, error: "no signal-type file changes to commit — nothing new to propose" };
+    }
+    run("git", ["commit", "-m", `Proposed new signal type: ${payload.signal_type} (${incidentId})`]);
+    run("git", ["push", "-u", "origin", branch, "--force"]);
+    const prUrl = runCapture("gh", [
+      "pr",
+      "create",
+      "--title",
+      prTitle,
+      "--body",
+      prBody,
+      "--base",
+      "main",
+      "--head",
+      branch,
+    ]).trim();
+    return { success: true, pr_url: prUrl, branch };
+  } catch (err) {
+    return { success: false, error: String(err.message || err) };
+  } finally {
+    try {
+      run("git", ["checkout", "main"]);
+    } catch (_) {
+      // best-effort — don't let cleanup failure mask the real result
+    }
+  }
+}
+
 async function executeProposal(incidentId, proposal, actor) {
   let result;
   try {
@@ -369,6 +464,8 @@ async function executeProposal(incidentId, proposal, actor) {
       result = await buildRemediationPR(incidentId, proposal.current_payload);
     } else if (proposal.action_type === "propose_alert_rule") {
       result = await buildAlertRulePR(incidentId, proposal.current_payload);
+    } else if (proposal.action_type === "propose_signal_type") {
+      result = await buildSignalTypePR(incidentId, proposal.current_payload);
     } else {
       result = { success: false, error: `unknown action_type ${proposal.action_type}` };
     }
@@ -482,4 +579,5 @@ module.exports = {
   handleNewHypothesis,
   buildRemediationPR,
   buildAlertRulePR,
+  buildSignalTypePR,
 };

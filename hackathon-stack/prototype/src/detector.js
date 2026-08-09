@@ -201,12 +201,14 @@ async function evaluateSignal(signalKey, def) {
 // (baseline_mean/stddev captured once, at activation time — never updated by EWMA) instead of a
 // live-adapting baseline. That's the entire point: immune to the "baseline drifts to normalize
 // the fault" problem that's exactly why this (service, signal_type) pair recurred enough times
-// to get proposed in the first place. Reuses the same SIGNALS[entry.signal_type] definition
-// purely for its promql/entityLabel/direction — never writes to SIGNALS, never reads
-// config/detection.json.
+// to get proposed in the first place. Falls back to the entry's own embedded promql/entity_label/
+// direction when signal_type isn't one of the 5 built-in SIGNALS keys (a propose_signal_type-
+// sourced entry, which was never in SIGNALS in the first place) — never writes to SIGNALS, never
+// reads config/detection.json for anything but its own already-imported constants below.
 async function evaluateActivatedSignal(entry) {
-  const def = SIGNALS[entry.signal_type];
-  if (!def) return null; // unknown/renamed signal type — skip rather than crash the loop
+  const builtin = SIGNALS[entry.signal_type];
+  const def = builtin || { entityLabel: entry.entity_label, promql: entry.promql, direction: entry.direction };
+  if (!def.entityLabel || !def.promql || !def.direction) return null; // malformed — skip, don't crash
 
   const key = baselineKey(entry.signal_type, entry.service);
   if (activeByKey.has(key)) return null; // already tracked, by either detection path
@@ -220,22 +222,65 @@ async function evaluateActivatedSignal(entry) {
   const results = (json.data && json.data.result) || [];
   const series = results.find((s) => s.metric[def.entityLabel] === entry.service);
 
-  const stddev = entry.baseline_stddev;
-  let value, z;
+  const hasFrozenBaseline = typeof entry.baseline_mean === "number" && typeof entry.baseline_stddev === "number";
+
+  if (hasFrozenBaseline) {
+    const stddev = entry.baseline_stddev;
+    let value, z;
+    if (series) {
+      value = parseFloat(series.value[1]);
+      if (Number.isNaN(value)) return null;
+      z = stddev > 1e-9 ? (value - entry.baseline_mean) / stddev : null;
+    } else if (def.direction === "drop") {
+      // Same convention as evaluateSignal's own missing-entity branch: for a "drop" signal,
+      // absence this tick IS the bad condition, judged against the frozen baseline.
+      value = 0;
+      z = stddev > 1e-9 ? (0 - entry.baseline_mean) / stddev : null;
+    } else {
+      return null; // rise signal, no rows this tick — nothing to judge
+    }
+
+    const breach = z !== null && (def.direction === "drop" ? z <= -entry.z_multiplier : z >= entry.z_multiplier);
+    if (!breach) return null;
+
+    return {
+      signalKey: entry.signal_type,
+      entityLabel: def.entityLabel,
+      entityName: entry.service,
+      value,
+      promql: def.promql,
+      baselineMean: entry.baseline_mean,
+      baselineStddev: entry.baseline_stddev,
+      zScore: z,
+      reason: "activated_learned_rule",
+    };
+  }
+
+  // Adaptive-bootstrap path (propose_signal_type-sourced entry): no prior history exists for a
+  // signal that was never in SIGNALS, so freezing a threshold off one sample would be meaningless
+  // (stddev≈0). Reuse the exact same EWMA/z-score machinery the built-in SIGNALS loop above uses,
+  // under a namespaced `custom:<entry.id>` key so it can never collide with a built-in or a
+  // frozen-rule baseline in the same baseline.json. Requires the same warmup discipline
+  // (cfg.warmup_ticks) a brand-new built-in signal gets before it can ever fire a breach.
+  const baseline = store.loadBaseline();
+  const bootstrapKey = `custom:${entry.id}`;
+  let value;
   if (series) {
     value = parseFloat(series.value[1]);
     if (Number.isNaN(value)) return null;
-    z = stddev > 1e-9 ? (value - entry.baseline_mean) / stddev : null;
   } else if (def.direction === "drop") {
-    // Same convention as evaluateSignal's own missing-entity branch: for a "drop" signal,
-    // absence this tick IS the bad condition, judged against the frozen baseline.
     value = 0;
-    z = stddev > 1e-9 ? (0 - entry.baseline_mean) / stddev : null;
   } else {
-    return null; // rise signal, no rows this tick — nothing to judge
+    return null; // rise signal, no rows this tick — nothing to judge or warm up on
   }
 
-  const breach = z !== null && (def.direction === "drop" ? z <= -entry.z_multiplier : z >= entry.z_multiplier);
+  updateEwma(baseline, bootstrapKey, value, cfg.baseline_ewma_alpha);
+  const stats = zScoreOf(baseline, bootstrapKey);
+  store.saveBaseline(baseline);
+  if (!stats || stats.n < cfg.warmup_ticks) return null; // still warming up, don't judge yet
+
+  const z = stats.stddev > 1e-9 ? (value - stats.mean) / stats.stddev : null;
+  const breach = z !== null && (def.direction === "drop" ? z <= -cfg.z_threshold_k : z >= cfg.z_threshold_k);
   if (!breach) return null;
 
   return {
@@ -244,10 +289,10 @@ async function evaluateActivatedSignal(entry) {
     entityName: entry.service,
     value,
     promql: def.promql,
-    baselineMean: entry.baseline_mean,
-    baselineStddev: entry.baseline_stddev,
+    baselineMean: stats.mean,
+    baselineStddev: stats.stddev,
     zScore: z,
-    reason: "activated_learned_rule",
+    reason: "activated_new_signal_type",
   };
 }
 

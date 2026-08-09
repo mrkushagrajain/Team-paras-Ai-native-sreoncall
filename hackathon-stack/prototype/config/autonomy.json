@@ -5,6 +5,7 @@
   "action_risk_levels": {
     "flagd_toggle": "low",
     "code_fix_pr": "low",
-    "propose_alert_rule": "low"
+    "propose_alert_rule": "low",
+    "propose_signal_type": "low"
   }
 }

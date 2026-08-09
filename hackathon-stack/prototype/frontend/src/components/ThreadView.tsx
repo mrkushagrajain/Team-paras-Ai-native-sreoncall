@@ -167,17 +167,41 @@ function renderEvent(ev: TraceEvent, head: IncidentHead, onChanged: () => void) 
     case "learning_updated": {
       if (ev.activated) {
         const sig = (ev.activated_signal ?? {}) as any;
+        // A propose_signal_type-sourced entry has no frozen baseline (see actions.js/detector.js
+        // — that absence is what tells detector.js to bootstrap one adaptively instead). Give it
+        // its own line rather than printing "mean=undefined, stddev=undefined".
+        const hasFrozenBaseline = typeof sig.baseline_mean === "number" && typeof sig.baseline_stddev === "number";
         return (
           <AgentRow key={ev.seq} time={t}>
-            <div>
-              🔔 <strong>Alert rule activated by {sig.activated_by || "a human"}</strong> —{" "}
-              <code>{sig.service}</code>/<code>{sig.signal_type}</code> now has a standing, frozen
-              threshold (z ≥ {sig.z_multiplier ?? "?"}) that detector.js evaluates every poll tick,
-              independent of the adaptive baseline
-            </div>
-            <div className="kv">
-              frozen baseline: mean={sig.baseline_mean}, stddev={sig.baseline_stddev}
-            </div>
+            {hasFrozenBaseline ? (
+              <>
+                <div>
+                  🔔 <strong>Alert rule activated by {sig.activated_by || "a human"}</strong> —{" "}
+                  <code>{sig.service}</code>/<code>{sig.signal_type}</code> now has a standing,
+                  frozen threshold (z ≥ {sig.z_multiplier ?? "?"}) that detector.js evaluates every
+                  poll tick, independent of the adaptive baseline
+                </div>
+                <div className="kv">
+                  frozen baseline: mean={sig.baseline_mean}, stddev={sig.baseline_stddev}
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  🔔 <strong>New signal type activated by {sig.activated_by || "a human"}</strong> —{" "}
+                  <code>{sig.service}</code>/<code>{sig.signal_type}</code> ({sig.direction} on{" "}
+                  {sig.entity_label}) is now watched by detector.js
+                </div>
+                <div className="kv">
+                  adaptive baseline warming up — no prior history for this signal, so detector.js
+                  is bootstrapping a fresh EWMA baseline over the next several poll ticks before it
+                  can fire
+                </div>
+                <div className="kv">
+                  query: <code>{sig.promql}</code>
+                </div>
+              </>
+            )}
             {sig.rationale && <div className="kv">rationale: {sig.rationale}</div>}
             <div className="kv">from proposal {sig.source_proposal_id}</div>
           </AgentRow>
