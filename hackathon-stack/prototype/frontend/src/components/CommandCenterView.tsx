@@ -113,7 +113,12 @@ export function CommandCenterView({
 
       <div className="cc-section">
         <h3>Open incidents ({sortedIncidents.length})</h3>
-        {sortedIncidents.length === 0 && <div className="empty">Nothing open right now.</div>}
+        {sortedIncidents.length === 0 && (
+          <div className="empty">
+            <img className="mascot" src="/mascot/mascot-happy.png" alt="" width={70} />
+            Nothing open right now.
+          </div>
+        )}
         {sortedIncidents.map((i) => (
           <IncidentRow key={i.id} incident={i} onOpen={onOpenIncident} />
         ))}

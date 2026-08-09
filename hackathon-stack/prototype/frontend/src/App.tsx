@@ -70,7 +70,9 @@ export function App() {
       <div className="app">
         <header>
           <div className="brand">
-            <span className="dot">●</span> SREonCall — live
+            <img className="brand-logo" src="/logo/sreoncall-logo.png" alt="SREonCall" />
+            <span className="dot">●</span>
+            <span className="sub">live</span>
           </div>
           <div className="counts">
             {open} open · {awaiting} awaiting you
@@ -94,7 +96,10 @@ export function App() {
                 {selectedId ? (
                   <ThreadView key={selectedId} incidentId={selectedId} />
                 ) : (
-                  <div className="empty">No incident selected yet — the agent opens threads here on its own.</div>
+                  <div className="empty">
+                    <img className="mascot" src="/mascot/mascot-stand.png" alt="" width={100} />
+                    No incident selected yet — the agent opens threads here on its own.
+                  </div>
                 )}
               </div>
             </main>

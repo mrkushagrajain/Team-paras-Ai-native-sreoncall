@@ -18,7 +18,10 @@ export function Sidebar({
   if (incidents.length === 0) {
     return (
       <div className="sidebar">
-        <div className="empty">No threads yet.</div>
+        <div className="empty">
+          <img className="mascot" src="/mascot/mascot-stand.png" alt="" width={80} />
+          No threads yet.
+        </div>
       </div>
     );
   }
