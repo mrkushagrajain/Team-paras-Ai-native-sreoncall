@@ -1,0 +1,11 @@
+{
+  "_comment": "Detector's own thresholds. NEVER imported by actions.js, rca-agent.js, or any incident-response code path — see the guard note in the plan. Nothing an incident 'resolution' does can loosen these.",
+  "poll_interval_ms": 15000,
+  "z_threshold_k": 3,
+  "absolute_error_floor_jump": 0.05,
+  "warmup_ticks": 4,
+  "recovery_clean_checks_required": 2,
+  "baseline_ewma_alpha": 0.2,
+  "discovery_refresh_ms": 600000,
+  "rca_max_turns": 8
+}

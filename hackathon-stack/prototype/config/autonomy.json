@@ -1,0 +1,9 @@
+{
+  "_comment": "Governs actions.js's determineAction() gating. Levels mirror reference/sreoncall's agent-orchestrator.service.ts: observe/recommend never auto-execute; auto_low executes only low-risk-below-threshold; auto_full executes unless risk meets/exceeds threshold. Risk order: low < medium < high < critical.",
+  "default_autonomy": "auto_low",
+  "approval_threshold": "medium",
+  "action_risk_levels": {
+    "flagd_toggle": "low",
+    "code_fix_pr": "low"
+  }
+}

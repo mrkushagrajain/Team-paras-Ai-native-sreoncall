@@ -1,0 +1,326 @@
+// The unprompted detection + recovery loop — this is where Agency actually lives. Nobody
+// clicks a button to start an investigation; this loop notices on its own and kicks the RCA
+// agent off.
+//
+// PRIMARY trigger is ALWAYS a telemetry anomaly via Mimir — never the flagd /list state.
+// Watching the fault-injector's own answer key would be fake observability. flagd state is
+// polled by the RCA agent's read-only list_flags tool, only ever as corroboration on an
+// already-open investigation.
+//
+// "Notice something" = statistical deviation (EWMA mean/stddev, z-score), not a magic number,
+// and the thresholds that define deviation live in config/detection.json — a file with NO
+// import path from actions.js or any RCA tool. There is no code by which "resolving" an
+// incident could loosen the detector's own thresholds. That boundary is structural, not a
+// policy someone has to remember.
+
+const cfg = require("../config/detection.json");
+const lgtm = require("./lgtm-client");
+const discovery = require("./discovery");
+const store = require("./store");
+
+const SIGNALS = {
+  error_rate: {
+    entityLabel: "service_name",
+    promql:
+      'sum by (service_name) (rate(traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR"}[2m])) / sum by (service_name) (rate(traces_span_metrics_calls_total[2m]))',
+    useFloorJump: true,
+    direction: "rise",
+  },
+  latency_p95: {
+    entityLabel: "service_name",
+    promql:
+      "histogram_quantile(0.95, sum by (le, service_name) (rate(traces_span_metrics_duration_milliseconds_bucket[5m])))",
+    useFloorJump: false,
+    direction: "rise",
+  },
+  cpu: {
+    entityLabel: "container_name",
+    promql: "container_cpu_utilization_ratio",
+    useFloorJump: false,
+    direction: "rise",
+  },
+  memory: {
+    entityLabel: "container_name",
+    promql: "container_memory_percent_ratio",
+    useFloorJump: false,
+    direction: "rise",
+  },
+  // Closes a real gap found live 2026-08-09 (see KNOWN-LIMITATIONS.md #1): paymentUnreachable
+  // sometimes makes payment go completely silent rather than error, which drives error_rate's
+  // ratio to 0/0=NaN and leaves it undetectable there. This signal watches raw call volume per
+  // service for a DROP against its own baseline — same EWMA/z-score machinery, just the
+  // opposite direction, plus explicit handling below for the "entity has no rows at all this
+  // tick" case that a normal rise-only signal would never need to consider.
+  traffic_volume: {
+    entityLabel: "service_name",
+    promql: "sum by (service_name) (rate(traces_span_metrics_calls_total[2m]))",
+    useFloorJump: false,
+    direction: "drop",
+  },
+};
+
+// Entity -> open incident id, for the two exact signals it's tracking. Rebuilt from disk at
+// startup so a restart doesn't forget what's already open.
+const activeByKey = new Map();
+
+function baselineKey(signalKey, entityName) {
+  return `${signalKey}:${entityName}`;
+}
+
+function updateEwma(baseline, key, value, alpha) {
+  const prev = baseline[key];
+  if (!prev) {
+    baseline[key] = { mean: value, var: 0, n: 1 };
+    return baseline[key];
+  }
+  const diff = value - prev.mean;
+  const mean = prev.mean + alpha * diff;
+  const variance = (1 - alpha) * (prev.var + alpha * diff * diff);
+  baseline[key] = { mean, var: variance, n: prev.n + 1 };
+  return baseline[key];
+}
+
+function zScoreOf(baseline, key) {
+  const b = baseline[key];
+  if (!b) return null;
+  const stddev = Math.sqrt(b.var);
+  return { mean: b.mean, stddev, n: b.n };
+}
+
+async function evaluateSignal(signalKey, def) {
+  let json;
+  try {
+    json = await lgtm.queryMetric(def.promql);
+  } catch (err) {
+    return { error: String(err.message || err), candidates: [] };
+  }
+  const results = (json.data && json.data.result) || [];
+  const baseline = store.loadBaseline();
+  const candidates = [];
+
+  for (const series of results) {
+    const entityName = series.metric[def.entityLabel];
+    if (!entityName) continue;
+    const value = parseFloat(series.value[1]);
+    // error_rate's ratio is 0/0=NaN when an entity has zero calls at all this tick (confirmed
+    // live 2026-08-09 against paymentUnreachable — see KNOWN-LIMITATIONS.md #1). Correctly skip
+    // rather than fabricate a value here; the traffic_volume signal below is what actually
+    // catches "this entity went silent" via the missing-row branch after this loop.
+    if (Number.isNaN(value)) continue;
+
+    const key = baselineKey(signalKey, entityName);
+    const openId = activeByKey.get(key);
+
+    // Don't let an ongoing fault get normalized into "new normal": skip baseline updates for
+    // an (entity, signal) pair that already has an open incident tracking it.
+    if (!openId) updateEwma(baseline, key, value, cfg.baseline_ewma_alpha);
+
+    const stats = zScoreOf(baseline, key);
+    if (!stats || stats.n < cfg.warmup_ticks) continue; // still warming up, don't judge yet
+    if (openId) continue; // already tracked, handled by recovery re-check instead
+
+    const z = stats.stddev > 1e-9 ? (value - stats.mean) / stats.stddev : null;
+    const floorJump = def.useFloorJump && value - stats.mean >= cfg.absolute_error_floor_jump;
+    const zBreach = z !== null && (def.direction === "drop" ? z <= -cfg.z_threshold_k : z >= cfg.z_threshold_k);
+
+    if (zBreach || floorJump) {
+      candidates.push({
+        signalKey,
+        entityLabel: def.entityLabel,
+        entityName,
+        value,
+        promql: def.promql,
+        baselineMean: stats.mean,
+        baselineStddev: stats.stddev,
+        zScore: z,
+        reason: zBreach ? "z_score" : "floor_jump",
+      });
+    }
+  }
+
+  // "drop" signals need one more check a "rise" signal never does: an entity that goes
+  // completely silent doesn't appear in `results` at all (no rows = no value to compute a
+  // z-score from in the loop above), so it would otherwise be invisible. Compare the known
+  // entity universe (from discovery, the same source the watch-list itself is built from — not
+  // a hardcoded service list) against who actually showed up this tick, and judge the missing
+  // ones against their last known baseline instead of a live value.
+  if (def.direction === "drop") {
+    const seen = new Set(results.map((s) => s.metric[def.entityLabel]).filter(Boolean));
+    const universe =
+      def.entityLabel === "service_name"
+        ? discovery.getCache().serviceNames
+        : discovery.getCache().containerNames;
+    for (const entityName of universe) {
+      if (seen.has(entityName)) continue;
+      const key = baselineKey(signalKey, entityName);
+      if (activeByKey.has(key)) continue; // already an open incident tracking this entity+signal
+      const stats = zScoreOf(baseline, key);
+      if (!stats || stats.n < cfg.warmup_ticks) continue; // never established a "normal" to miss
+      if (stats.stddev <= 1e-9) continue; // baseline itself is ~always zero — silence isn't news
+      const z = (0 - stats.mean) / stats.stddev;
+      if (z <= -cfg.z_threshold_k) {
+        candidates.push({
+          signalKey,
+          entityLabel: def.entityLabel,
+          entityName,
+          value: 0,
+          promql: def.promql,
+          baselineMean: stats.mean,
+          baselineStddev: stats.stddev,
+          zScore: z,
+          reason: "silence",
+        });
+      }
+    }
+  }
+
+  store.saveBaseline(baseline);
+  return { candidates };
+}
+
+async function handleCandidate(candidate, rcaAgent) {
+  const key = baselineKey(candidate.signalKey, candidate.entityName);
+  if (activeByKey.has(key)) return; // raced with itself between scan and here
+
+  // A second signal firing on an entity that ALREADY has an open incident (any signal) is new
+  // evidence for that same investigation, not a second incident — avoids the "two flags/two
+  // signals on one service look like two incidents" trap.
+  const existingSameEntity = [...activeByKey.entries()].find(([k]) => k.endsWith(`:${candidate.entityName}`));
+  if (existingSameEntity) {
+    const [, incidentId] = existingSameEntity;
+    await rcaAgent.reinvestigate(incidentId, {
+      note: `Additional deviation detected on the same entity (${candidate.entityName}): ${candidate.signalKey} at ${candidate.value} (baseline ${candidate.baselineMean.toFixed(4)} ± ${candidate.baselineStddev.toFixed(4)}).`,
+    });
+    return;
+  }
+
+  const entityType = candidate.entityLabel === "service_name" ? "service" : "container";
+  const head = store.createIncident({
+    service: candidate.entityName,
+    container_name: entityType === "container" ? candidate.entityName : null,
+    entity_type: entityType,
+    signal_type: candidate.signalKey,
+    promql_used: candidate.promql,
+    current_value: candidate.value,
+    baseline_mean: candidate.baselineMean,
+    baseline_stddev: candidate.baselineStddev,
+    z_score: candidate.zScore,
+    reason: candidate.reason,
+  });
+  activeByKey.set(key, head.id);
+  return head;
+}
+
+function isWithinBaseline(value, mean, stddev, def) {
+  if (value === null || Number.isNaN(value)) {
+    // For a "drop"/silence signal, absence of data on a recheck IS the bad condition being
+    // tracked (see the absent-entity block in evaluateSignal()) — still missing means still
+    // silent, not resolved. Only rise-direction signals (error_rate/latency/cpu/memory) get to
+    // treat "no data" as "nothing bad observable"; there, no rows genuinely means nothing to flag.
+    return def.direction !== "drop";
+  }
+  if (stddev > 1e-9) {
+    return def.direction === "drop"
+      ? (value - mean) / stddev > -cfg.z_threshold_k
+      : (value - mean) / stddev < cfg.z_threshold_k;
+  }
+  if (def.useFloorJump) return value - mean < cfg.absolute_error_floor_jump;
+  return true;
+}
+
+function countTrailingClean(recoveryChecks) {
+  let count = 0;
+  for (let i = recoveryChecks.length - 1; i >= 0; i--) {
+    if (recoveryChecks[i].status === "clean") count++;
+    else break;
+  }
+  return count;
+}
+
+async function recheckOpenIncidents(rcaAgent, postmortem) {
+  for (const id of store.getOpenIncidentIds()) {
+    const head = store.getHead(id);
+    if (!head || !head.detected) continue;
+    const def = SIGNALS[head.signal_type];
+    if (!def) continue;
+
+    let json;
+    try {
+      json = await lgtm.queryMetric(head.detected.promql_used);
+    } catch (err) {
+      continue; // transient query failure — try again next tick, don't fabricate a value
+    }
+    const results = (json.data && json.data.result) || [];
+    const series = results.find((s) => s.metric[def.entityLabel] === head.service);
+    const currentValue = series ? parseFloat(series.value[1]) : null;
+
+    const clean = isWithinBaseline(currentValue, head.detected.baseline_mean, head.detected.baseline_stddev, def);
+    const consecutive = clean ? countTrailingClean(head.recovery_checks || []) + 1 : 0;
+
+    store.appendEvent(id, {
+      type: "recovery_check",
+      signal_recheck: { promql: head.detected.promql_used, current_value: currentValue },
+      status: clean ? "clean" : "still_bad",
+    });
+
+    if (clean && consecutive >= cfg.recovery_clean_checks_required && head.status !== "resolved") {
+      store.appendEvent(id, { type: "status_change", from: head.status, to: "resolved" });
+      const key = baselineKey(head.signal_type, head.service);
+      activeByKey.delete(key);
+      postmortem.generatePostmortem(id).catch((err) => {
+        console.error(`[postmortem] ${id} failed:`, err.message);
+      });
+    } else if (!clean && head.status === "monitoring") {
+      // "monitoring" = a proposed action was already executed and we're watching for effect.
+      // Still bad on recheck is the malleability moment: don't declare victory, tell the RCA
+      // agent its fix didn't hold so it can revise instead of staying stuck.
+      await rcaAgent.reinvestigate(id, {
+        note: `Action was executed but the signal is still bad on recheck (current=${currentValue}, baseline=${head.detected.baseline_mean}). The proposed fix did not resolve this — revise the hypothesis.`,
+      });
+    }
+  }
+}
+
+async function tick(rcaAgent, postmortem) {
+  await discovery.ensureFresh(cfg.discovery_refresh_ms);
+
+  for (const [signalKey, def] of Object.entries(SIGNALS)) {
+    const { candidates, error } = await evaluateSignal(signalKey, def);
+    if (error) {
+      console.error(`[detector] ${signalKey} query failed: ${error}`);
+      continue;
+    }
+    for (const candidate of candidates) {
+      const head = await handleCandidate(candidate, rcaAgent);
+      if (head) {
+        rcaAgent.investigate(head.id).catch((err) => {
+          console.error(`[rca] ${head.id} investigate() failed:`, err.message);
+        });
+      }
+    }
+  }
+
+  await recheckOpenIncidents(rcaAgent, postmortem);
+}
+
+function rebuildActiveFromDisk() {
+  for (const row of store.listIncidents()) {
+    if (["resolved", "closed"].includes(row.status)) continue;
+    const head = store.getHead(row.id);
+    if (head && head.detected) {
+      activeByKey.set(baselineKey(head.signal_type, head.service), head.id);
+    }
+  }
+}
+
+function start(rcaAgent, postmortem, onTick) {
+  rebuildActiveFromDisk();
+  const run = () =>
+    tick(rcaAgent, postmortem)
+      .then(() => onTick && onTick())
+      .catch((err) => console.error("[detector] tick failed:", err));
+  run();
+  return setInterval(run, cfg.poll_interval_ms);
+}
+
+module.exports = { start, tick, evaluateSignal, SIGNALS };
