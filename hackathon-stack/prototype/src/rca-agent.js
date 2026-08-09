@@ -271,13 +271,24 @@ function buildAdvisoryContextBlock(head) {
       `root cause: "${mostRecent.root_cause || "(unrecorded)"}".`
     : "";
 
+  // Human corrections are a distinct signal from outcome tallies above — a person explicitly
+  // said "here's what was actually true/wrong" via cli.js's `correct` command (never inferred
+  // from an ordinary Q&A). Still advisory-only: the same independent-justification rule applies
+  // to a correction as to any other prior-incident fact.
+  const correctionsBlock = priors.corrections.length
+    ? `\nHuman corrections on this exact (service, signal) pair (still advisory — justify any ` +
+      `matching conclusion from THIS incident's own fresh evidence, per the rule above): ` +
+      priors.corrections.map((c) => `"${c.text}" [from ${c.source_incident_id}]`).join("; ")
+    : "";
+
   return (
     `\n\nADVISORY CONTEXT ONLY (not evidence for this incident):\n` +
     `Pattern history for (service=${head.service}, signal=${head.signal_type}): ` +
     `${priors.recurrence_count} prior incident(s) with this exact signal. ` +
     `Past outcomes on proposed actions: ${o.approved_as_is} approved as-is, ` +
     `${o.approved_after_edit} approved after human edited them, ${o.rejected} rejected. ` +
-    `${recentLine}`
+    `${recentLine}` +
+    correctionsBlock
   );
 }
 

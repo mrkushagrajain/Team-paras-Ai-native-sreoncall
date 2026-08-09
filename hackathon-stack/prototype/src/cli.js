@@ -31,6 +31,7 @@ const detector = require("./detector");
 const rcaAgent = require("./rca-agent");
 const postmortem = require("./postmortem");
 const qa = require("./qa");
+const learning = require("./learning");
 const server = require("./server");
 
 const lastPrintedSeq = new Map(); // incident id -> highest seq already rendered to the thread
@@ -115,6 +116,7 @@ function printHelp() {
       "  detail <id>                 print the folded head (hypothesis, proposals, status)",
       "  trace <id>                  print the full raw event trace (tool calls, everything)",
       '  ask <id> "<question>"       ask a trace-grounded follow-up about an incident',
+      '  correct <id> "<text>"       record a durable correction for this incident\'s (service, signal) pair',
       "  help                        show this message",
       "  exit                        quit",
     ].join("\n")
@@ -148,6 +150,23 @@ async function handleCommand(line) {
     try {
       const answer = await qa.ask(id, askMatch[2]);
       console.log(`\n${answer}\n`);
+    } catch (err) {
+      console.log(`Error: ${err.message}`);
+    }
+    return;
+  }
+
+  // Deliberately separate from `ask` above: a correction is a human explicitly choosing to
+  // persist a note as durable policy, never inferred from an ordinary question.
+  const correctMatch =
+    trimmed.match(/^correct\s+(\S+)\s+"(.+)"$/i) || trimmed.match(/^correct\s+(\S+)\s+(.+)$/i);
+  if (correctMatch) {
+    const id = resolveId(correctMatch[1]);
+    try {
+      const priors = learning.recordCorrection(id, correctMatch[2]);
+      console.log(
+        `\nRecorded. This (service, signal) pair now has ${priors.corrections.length} correction(s) on file.\n`
+      );
     } catch (err) {
       console.log(`Error: ${err.message}`);
     }

@@ -103,6 +103,16 @@ function getPriors(service, signalType, excludeIncidentId) {
     outcomes,
     prior_incidents,
     alert_rule_proposal_id: cached.alert_rule_proposal_id || null,
+    // last_human_z_multiplier: the most recent z_multiplier a human actually edited into a
+    // propose_alert_rule proposal for this exact pair (see recordOutcome below) — read here so
+    // checkAndProposeAlertRule can seed the *next* proposal from what a human actually tuned,
+    // instead of always resetting to the same static default. Never sourced from
+    // config/detection.json — only from this incident-response module's own recorded history.
+    last_human_z_multiplier: cached.last_human_z_multiplier || null,
+    // corrections: plain-English notes a human explicitly recorded via recordCorrection() below
+    // (never inferred from an ordinary Q&A `ask` — see cli.js's `correct` command). Most recent
+    // 5, oldest dropped, same recency-bound spirit as OUTCOME_WINDOW.
+    corrections: (cached.corrections || []).slice(0, 5),
   };
 }
 
@@ -115,11 +125,33 @@ function recordOutcome(incidentId) {
   if (!head || !head.service || !head.signal_type) return;
 
   const priors = getPriors(head.service, head.signal_type, incidentId);
+
+  // If this incident's own alert-rule proposal was edited by a human before reaching a terminal
+  // state (executed or approved), capture whatever z_multiplier they landed on — real numeric
+  // feedback, stronger than the binary outcome tally alone, and the exact "retune from what the
+  // human actually changed" signal. Scoped to what the agent proposes next time; never touches
+  // detector.js or config/detection.json.
+  let lastHumanZMultiplier = priors.last_human_z_multiplier;
+  const editedAlertRuleProposal = (head.proposals || []).find(
+    (p) =>
+      p.action_type === "propose_alert_rule" &&
+      (p.edit_history || []).length > 0 &&
+      (p.status === "executed" || p.status === "approved")
+  );
+  const editedThreshold =
+    editedAlertRuleProposal &&
+    editedAlertRuleProposal.current_payload &&
+    editedAlertRuleProposal.current_payload.suggested_threshold;
+  if (editedThreshold && typeof editedThreshold.z_multiplier === "number") {
+    lastHumanZMultiplier = editedThreshold.z_multiplier;
+  }
+
   const data = loadLearning();
   const k = learningKey(head.service, head.signal_type);
   data[k] = {
     ...priors,
     alert_rule_proposal_id: (data[k] && data[k].alert_rule_proposal_id) || null,
+    last_human_z_multiplier: lastHumanZMultiplier,
     last_computed_at: new Date().toISOString(),
   };
   saveLearning(data);
@@ -129,6 +161,45 @@ function recordOutcome(incidentId) {
     scope: { service: head.service, signal_type: head.signal_type },
     priors: data[k],
   });
+}
+
+// Explicit, human-deliberate correction — never inferred from an ordinary qa.js `ask`, so a
+// casual question can't accidentally become permanent policy (see cli.js's `correct` command,
+// the only caller). Persists the note under the same (service, signal_type) key as everything
+// else this module learns from, and immediately recomputes + emits learning_updated on THIS
+// incident's own trace — auditable in the thread, same discipline as recordOutcome.
+function recordCorrection(incidentId, text) {
+  const head = store.getHead(incidentId);
+  if (!head || !head.service || !head.signal_type) {
+    throw new Error(`Incident ${incidentId} has no (service, signal_type) to attach a correction to`);
+  }
+
+  const data = loadLearning();
+  const k = learningKey(head.service, head.signal_type);
+  const existing = (data[k] && data[k].corrections) || [];
+  const corrections = [
+    { text, source_incident_id: incidentId, ts: new Date().toISOString() },
+    ...existing,
+  ].slice(0, 5);
+
+  const priors = getPriors(head.service, head.signal_type, incidentId);
+  data[k] = {
+    ...priors,
+    alert_rule_proposal_id: (data[k] && data[k].alert_rule_proposal_id) || null,
+    last_human_z_multiplier: (data[k] && data[k].last_human_z_multiplier) || null,
+    corrections,
+    last_computed_at: new Date().toISOString(),
+  };
+  saveLearning(data);
+
+  const emitted = { ...data[k], corrections };
+  store.appendEvent(incidentId, {
+    type: "learning_updated",
+    scope: { service: head.service, signal_type: head.signal_type },
+    priors: emitted,
+  });
+
+  return emitted;
 }
 
 // Deterministic (non-LLM) heuristic built from the same baseline stats already on the incident
@@ -175,6 +246,7 @@ async function checkAndProposeAlertRule(incidentId, head, hypothesis) {
   // long finished loading, so this is safe.
   const actions = require("./actions");
 
+  const d = head.detected || {};
   const payload = {
     type: "propose_alert_rule",
     description: `Promote ${service}/${signalType} to a permanent alert rule after ${priors.recurrence_count + 1} occurrences.`,
@@ -183,6 +255,17 @@ async function checkAndProposeAlertRule(incidentId, head, hypothesis) {
     rationale: buildRationale(service, signalType, priors.prior_incidents, priors.recurrence_count),
     cited_incidents: [...priors.prior_incidents.map((p) => p.id), incidentId],
     false_positive_note: buildFalsePositiveNote(head),
+    // Editable, human-tunable threshold for this proposal's eventual activation (see
+    // scripts/activate-alert-rule.js). baseline_mean/stddev come straight off this incident's
+    // own already-recorded detection stats — no read of config/detection.json. z_multiplier
+    // defaults to the same 3 detection itself uses, or the last value a human actually edited
+    // into a prior proposal for this exact pair (see recordOutcome above) — real retuning,
+    // scoped entirely to what gets proposed next, never to the live detector.
+    suggested_threshold: {
+      baseline_mean: d.baseline_mean ?? null,
+      baseline_stddev: d.baseline_stddev ?? null,
+      z_multiplier: priors.last_human_z_multiplier || 3,
+    },
   };
 
   const proposal = actions.createProposal(incidentId, payload);
@@ -198,6 +281,7 @@ async function checkAndProposeAlertRule(incidentId, head, hypothesis) {
 module.exports = {
   getPriors,
   recordOutcome,
+  recordCorrection,
   checkAndProposeAlertRule,
   MIN_RECURRENCE_FOR_ALERT_RULE,
   OUTCOME_WINDOW,

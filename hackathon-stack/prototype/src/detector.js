@@ -13,10 +13,29 @@
 // incident could loosen the detector's own thresholds. That boundary is structural, not a
 // policy someone has to remember.
 
+const fs = require("fs");
+const path = require("path");
+
 const cfg = require("../config/detection.json");
 const lgtm = require("./lgtm-client");
 const discovery = require("./discovery");
 const store = require("./store");
+
+// Human-gated activation registry — a SEPARATE, additive detection path from SIGNALS below.
+// The only writer is scripts/activate-alert-rule.js, a standalone human-run script with zero
+// require from actions.js/learning.js/rca-agent.js. Nothing in this file, and nothing an
+// incident-response code path does, ever writes here — this is the compliant version of "the
+// agent's learned rules take effect": only after a human deliberately promotes one.
+const ACTIVATED_SIGNALS_PATH = path.join(__dirname, "..", "config", "activated-signals.json");
+
+function loadActivatedSignals() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(ACTIVATED_SIGNALS_PATH, "utf8"));
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return []; // missing/malformed file — treat as "nothing activated yet", never crash the loop
+  }
+}
 
 const SIGNALS = {
   error_rate: {
@@ -178,6 +197,60 @@ async function evaluateSignal(signalKey, def) {
   return { candidates };
 }
 
+// Second, independent detection mechanism from evaluateSignal above: a FROZEN threshold
+// (baseline_mean/stddev captured once, at activation time — never updated by EWMA) instead of a
+// live-adapting baseline. That's the entire point: immune to the "baseline drifts to normalize
+// the fault" problem that's exactly why this (service, signal_type) pair recurred enough times
+// to get proposed in the first place. Reuses the same SIGNALS[entry.signal_type] definition
+// purely for its promql/entityLabel/direction — never writes to SIGNALS, never reads
+// config/detection.json.
+async function evaluateActivatedSignal(entry) {
+  const def = SIGNALS[entry.signal_type];
+  if (!def) return null; // unknown/renamed signal type — skip rather than crash the loop
+
+  const key = baselineKey(entry.signal_type, entry.service);
+  if (activeByKey.has(key)) return null; // already tracked, by either detection path
+
+  let json;
+  try {
+    json = await lgtm.queryMetric(def.promql);
+  } catch {
+    return null; // transient query failure — try again next tick
+  }
+  const results = (json.data && json.data.result) || [];
+  const series = results.find((s) => s.metric[def.entityLabel] === entry.service);
+
+  const stddev = entry.baseline_stddev;
+  let value, z;
+  if (series) {
+    value = parseFloat(series.value[1]);
+    if (Number.isNaN(value)) return null;
+    z = stddev > 1e-9 ? (value - entry.baseline_mean) / stddev : null;
+  } else if (def.direction === "drop") {
+    // Same convention as evaluateSignal's own missing-entity branch: for a "drop" signal,
+    // absence this tick IS the bad condition, judged against the frozen baseline.
+    value = 0;
+    z = stddev > 1e-9 ? (0 - entry.baseline_mean) / stddev : null;
+  } else {
+    return null; // rise signal, no rows this tick — nothing to judge
+  }
+
+  const breach = z !== null && (def.direction === "drop" ? z <= -entry.z_multiplier : z >= entry.z_multiplier);
+  if (!breach) return null;
+
+  return {
+    signalKey: entry.signal_type,
+    entityLabel: def.entityLabel,
+    entityName: entry.service,
+    value,
+    promql: def.promql,
+    baselineMean: entry.baseline_mean,
+    baselineStddev: entry.baseline_stddev,
+    zScore: z,
+    reason: "activated_learned_rule",
+  };
+}
+
 async function handleCandidate(candidate, rcaAgent) {
   const key = baselineKey(candidate.signalKey, candidate.entityName);
   if (activeByKey.has(key)) return; // raced with itself between scan and here
@@ -291,6 +364,22 @@ async function tick(rcaAgent, postmortem) {
       continue;
     }
     for (const candidate of candidates) {
+      const head = await handleCandidate(candidate, rcaAgent);
+      if (head) {
+        rcaAgent.investigate(head.id).catch((err) => {
+          console.error(`[rca] ${head.id} investigate() failed:`, err.message);
+        });
+      }
+    }
+  }
+
+  // Human-gated activation path (Fix 1) — reads config/activated-signals.json fresh every tick
+  // (cheap, small file, no caching complexity needed). This file's only writer is the standalone
+  // scripts/activate-alert-rule.js; nothing here ever appends to it, so this loop can never grow
+  // itself new coverage on its own — only react to what a human already activated.
+  for (const entry of loadActivatedSignals()) {
+    const candidate = await evaluateActivatedSignal(entry);
+    if (candidate) {
       const head = await handleCandidate(candidate, rcaAgent);
       if (head) {
         rcaAgent.investigate(head.id).catch((err) => {

@@ -158,13 +158,37 @@ function renderEvent(ev: TraceEvent, head: IncidentHead, onChanged: () => void) 
 
     // learning.js recordOutcome: appendEvent(id, { type: "learning_updated", scope, priors }) —
     // priors is the same shape learning.getPriors() returns (recurrence_count/outcomes/
-    // prior_incidents/alert_rule_proposal_id), computed fresh from real incident history, never
-    // invented prose. Expandable so a judge can click through to the actual cited incidents.
+    // prior_incidents/alert_rule_proposal_id/corrections), computed fresh from real incident
+    // history, never invented prose. Expandable so a judge can click through to the actual cited
+    // incidents. scripts/activate-alert-rule.js (Fix 1) appends the SAME event type but with
+    // `activated: true` + `activated_signal` instead of `priors` — a human, not the agent, made
+    // this happen, so it gets its own distinct render rather than falling through to the priors
+    // line above (which would otherwise print garbage for a shape it doesn't have).
     case "learning_updated": {
+      if (ev.activated) {
+        const sig = (ev.activated_signal ?? {}) as any;
+        return (
+          <AgentRow key={ev.seq} time={t}>
+            <div>
+              🔔 <strong>Alert rule activated by {sig.activated_by || "a human"}</strong> —{" "}
+              <code>{sig.service}</code>/<code>{sig.signal_type}</code> now has a standing, frozen
+              threshold (z ≥ {sig.z_multiplier ?? "?"}) that detector.js evaluates every poll tick,
+              independent of the adaptive baseline
+            </div>
+            <div className="kv">
+              frozen baseline: mean={sig.baseline_mean}, stddev={sig.baseline_stddev}
+            </div>
+            {sig.rationale && <div className="kv">rationale: {sig.rationale}</div>}
+            <div className="kv">from proposal {sig.source_proposal_id}</div>
+          </AgentRow>
+        );
+      }
+
       const scope = (ev.scope ?? {}) as any;
       const priors = (ev.priors ?? {}) as any;
       const o = priors.outcomes ?? {};
       const priorIncidents = (priors.prior_incidents ?? []) as any[];
+      const corrections = (priors.corrections ?? []) as any[];
       return (
         <AgentRow key={ev.seq} time={t}>
           <div>
@@ -180,6 +204,18 @@ function renderEvent(ev: TraceEvent, head: IncidentHead, onChanged: () => void) 
                   <li key={i}>
                     <code>{p.id}</code> — {p.headline || "(no headline)"}
                     <div className="kv">root cause: {p.root_cause || "(unrecorded)"}</div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {corrections.length > 0 && (
+            <details>
+              <summary>human corrections on file ({corrections.length})</summary>
+              <ul>
+                {corrections.map((c, i) => (
+                  <li key={i}>
+                    "{c.text}" <div className="kv">from {c.source_incident_id}</div>
                   </li>
                 ))}
               </ul>
