@@ -1,0 +1,18 @@
+# Proposed alert rule — self-learned from repeated occurrences of this signal.
+#
+# THIS FILE IS A PROPOSAL FOR HUMAN REVIEW, NOT A LIVE RULE. detector.js does not read this
+# directory, and never will as part of this feature — activating this rule requires a
+# separate, human-authored change to detector.js's SIGNALS map. Merging this PR does not
+# turn detection on; it only records that a human reviewed and approved the rule text.
+service: product-catalog
+signal_type: error_rate
+promql: 'sum by (service_name) (rate(traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR"}[2m])) / sum by (service_name) (rate(traces_span_metrics_calls_total[2m]))'
+baseline_mean: 0.3168809853023973
+baseline_stddev: 0.317328760025691
+z_threshold: 3
+generated_by: "agent (self-learned from 4 recurrences)"
+derived_from_incidents: ["inc-mslmhwzx-89e5", "inc-mslljtpu-d610", "inc-msllj6ln-ffbe", "inc-mslmil8k-019b"]
+rationale: |
+  product-catalog/error_rate has now recurred 11 times. Prior occurrences: inc-mslmhwzx-89e5 ("no headline", root cause: unrecorded); inc-mslljtpu-d610 ("no headline", root cause: unrecorded); inc-msllj6ln-ffbe ("Elevated error rate in 'product-catalog' likely due to hidden operational factors.", root cause: The increased error rate in 'product-catalog' does not stem from any active fault-injection flag or directly logged errors. It possibly originates from unintended service interactions or operational issues, as seen in resolved similar past incidents.). A permanent alert rule on this signal would catch the next recurrence directly, without waiting for a fresh agent investigation each time.
+false_positive_note: |
+  Reuses the same z>=3 threshold already active in live detection (baseline 0.3168809853023973 +/- 0.317328760025691) — false-positive risk is identical to detection's own, not higher.
