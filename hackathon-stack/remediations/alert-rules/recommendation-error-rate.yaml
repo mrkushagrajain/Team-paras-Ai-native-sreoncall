@@ -1,0 +1,18 @@
+# Proposed alert rule — self-learned from repeated occurrences of this signal.
+#
+# THIS FILE IS A PROPOSAL FOR HUMAN REVIEW, NOT A LIVE RULE. detector.js does not read this
+# directory, and never will as part of this feature — activating this rule requires a
+# separate, human-authored change to detector.js's SIGNALS map. Merging this PR does not
+# turn detection on; it only records that a human reviewed and approved the rule text.
+service: recommendation
+signal_type: error_rate
+promql: 'sum by (service_name) (rate(traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR"}[2m])) / sum by (service_name) (rate(traces_span_metrics_calls_total[2m]))'
+baseline_mean: 0.23473563272572856
+baseline_stddev: 0.421169800002288
+z_threshold: 3
+generated_by: "agent (self-learned from 4 recurrences)"
+derived_from_incidents: ["inc-mslm4mkx-7e85", "inc-mslm3zfu-e461", "inc-msllrjhi-8fb8", "inc-mslmtj6i-bdb6"]
+rationale: |
+  recommendation/error_rate has now recurred 7 times. Prior occurrences: inc-mslm4mkx-7e85 ("Recommendation service anomaly might be caused by transient conditions or misconfigured error capturing.", root cause: The recommendation service's anomaly detection signals an elevated error spike, but no corresponding errors are visible in metrics, traces, or logs, possibly indicating transient conditions or inadequate error capturing.); inc-mslm3zfu-e461 ("Transient conditions likely causing recommendation service error rate spike.", root cause: There is no fault injection active, no new errors logged, and traces indicate normal operation. Past incidents show a pattern of transient error spikes affecting the recommendation service.); inc-msllrjhi-8fb8 ("Recommendation service experiencing elevated error rates likely due to transient conditions.", root cause: The error rate spike seems to be due to transient conditions within the recommendation service, potentially exacerbated by load or internal anomalies, without identifiable active fault injection flags or code changes.). A permanent alert rule on this signal would catch the next recurrence directly, without waiting for a fresh agent investigation each time.
+false_positive_note: |
+  Reuses the same z>=3 threshold already active in live detection (baseline 0.23473563272572856 +/- 0.421169800002288) — false-positive risk is identical to detection's own, not higher.
