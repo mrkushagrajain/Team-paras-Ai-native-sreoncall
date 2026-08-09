@@ -1,0 +1,18 @@
+# Proposed alert rule — self-learned from repeated occurrences of this signal.
+#
+# THIS FILE IS A PROPOSAL FOR HUMAN REVIEW, NOT A LIVE RULE. detector.js does not read this
+# directory, and never will as part of this feature — activating this rule requires a
+# separate, human-authored change to detector.js's SIGNALS map. Merging this PR does not
+# turn detection on; it only records that a human reviewed and approved the rule text.
+service: frontend
+signal_type: error_rate
+promql: 'sum by (service_name) (rate(traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR"}[2m])) / sum by (service_name) (rate(traces_span_metrics_calls_total[2m]))'
+baseline_mean: 0.01572438181537584
+baseline_stddev: 0.03144876405651856
+z_threshold: 3
+generated_by: "agent (self-learned from 4 recurrences)"
+derived_from_incidents: ["inc-mslljtoc-5053", "inc-msllj6km-cc87", "inc-msllijco-f15a", "inc-mslmgkfr-f2b7"]
+rationale: |
+  frontend/error_rate has now recurred 11 times. Prior occurrences: inc-mslljtoc-5053 ("Transient load likely causing frontend service error rate increase, not a fault injection", root cause: The current spike in the error rate in the frontend service is likely attributable to transient load changes rather than active fault injection or consistent error logs, supported by previous incident history.); inc-msllj6km-cc87 ("Frontend service error rate spike not tied to fault injection, possibly transient load issue.", root cause: The elevated error rate in the frontend service is not linked to any active fault-injection flag, as all relevant flags are off. Log and trace data does not present evidence of internal errors, suggesting a transient load issue or monitoring anomaly is causing the error rate spike.); inc-msllijco-f15a ("no headline", root cause: unrecorded). A permanent alert rule on this signal would catch the next recurrence directly, without waiting for a fresh agent investigation each time.
+false_positive_note: |
+  Reuses the same z>=3 threshold already active in live detection (baseline 0.01572438181537584 +/- 0.03144876405651856) — false-positive risk is identical to detection's own, not higher.
