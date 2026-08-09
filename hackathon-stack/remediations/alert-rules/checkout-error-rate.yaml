@@ -1,0 +1,18 @@
+# Proposed alert rule — self-learned from repeated occurrences of this signal.
+#
+# THIS FILE IS A PROPOSAL FOR HUMAN REVIEW, NOT A LIVE RULE. detector.js does not read this
+# directory, and never will as part of this feature — activating this rule requires a
+# separate, human-authored change to detector.js's SIGNALS map. Merging this PR does not
+# turn detection on; it only records that a human reviewed and approved the rule text.
+service: checkout
+signal_type: error_rate
+promql: 'sum by (service_name) (rate(traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR"}[2m])) / sum by (service_name) (rate(traces_span_metrics_calls_total[2m]))'
+baseline_mean: 0.042857142857142864
+baseline_stddev: 0.08571428571428573
+z_threshold: 3
+generated_by: "agent (self-learned from 4 recurrences)"
+derived_from_incidents: ["inc-msllijct-9e30", "inc-msllhw7t-abf7", "inc-msljx7lq-70b8", "inc-mslxkisa-75fe"]
+rationale: |
+  checkout/error_rate has now recurred 11 times. Prior occurrences: inc-msllijct-9e30 ("Checkout Service Incident - Error Rate Spike", root cause: The root cause is not clearly identified from the trace. Previous incidents suggest possible dependency issues related to the product catalog, but no flags were active during this incident. [seq 5, seq 8]); inc-msllhw7t-abf7 ("Checkout error rate likely caused by active productCatalogFailure flag.", root cause: The productCatalogFailure flag is currently on, causing failures in the product catalog service that lead to errors in the checkout service.); inc-msljx7lq-70b8 ("Checkout error rate increase may stem from dependency issues, linked historically to product catalog interactions.", root cause: The checkout service's error rate increase may be linked to issues with dependent services, particularly product catalog, as seen in past incidents. Current traces indicate load generation scenarios but provide no direct logs or flag causes.). A permanent alert rule on this signal would catch the next recurrence directly, without waiting for a fresh agent investigation each time.
+false_positive_note: |
+  Reuses the same z>=3 threshold already active in live detection (baseline 0.042857142857142864 +/- 0.08571428571428573) — false-positive risk is identical to detection's own, not higher.
