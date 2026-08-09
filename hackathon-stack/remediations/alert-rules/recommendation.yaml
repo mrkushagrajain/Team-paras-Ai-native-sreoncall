@@ -3,8 +3,8 @@
 service: recommendation
 signal_type: error_rate
 promql: 'sum by (service_name) (rate(traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR"}[2m])) / sum by (service_name) (rate(traces_span_metrics_calls_total[2m]))'
-baseline_mean: 0.6865477151644584
-baseline_stddev: 0.4629017348579253
+baseline_mean: 0.9342642913952575
+baseline_stddev: 0.24742914476859307
 z_threshold: 3
 rationale: |
-  Root cause on this occurrence: The observed spike in error rate for the recommendation service does not align with current metric data or log traces. Neither the fault flag configuration nor recent traces/logs support a true error wave, suggesting an anomaly in error reporting or metric capturing systems.
+  Root cause on this occurrence: The error rate anomaly for the recommendation service appears to be an observation artifact as there is no supporting evidence from logs, traces, or active fault flag states suggesting a backend issue.

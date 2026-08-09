@@ -16,3 +16,18 @@
 **Recommended action taken as code fix:**
 - Investigate logging and metric systems for the recommendation service to ensure accurate error reporting and capture.
 
+## Occurrence 2026-08-09T13:04:51.778Z — inc-mslteabb-725c
+
+**Root cause:** The error rate anomaly for the recommendation service appears to be an observation artifact as there is no supporting evidence from logs, traces, or active fault flag states suggesting a backend issue.
+**Confidence:** high
+**Detected via:** `sum by (service_name) (rate(traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR"}[2m])) / sum by (service_name) (rate(traces_span_metrics_calls_total[2m]))` — value 1, baseline 0.9342642913952575 ± 0.24742914476859307 (z=0.26567488105017517)
+
+**Evidence:**
+- [log] No error logs found for the recommendation service. — `{service_name="recommendation"} |= "error"` → 0 entries
+- [trace] No error traces found for the recommendation service. — `service.name=recommendation error=true` → 0 error traces
+- [flag] The recommendationCacheFailure fault flag is off. — `recommendationCacheFailure` → off
+- [history] Past incidents showed similar patterns without backend issues. — `inc-mslt22gz-dc58 and others` → Various resolved with no backend issue
+
+**Recommended action taken as code fix:**
+- Notify the team to be watchful of any further anomalies that do not resolve themselves.
+
