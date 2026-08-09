@@ -1,0 +1,18 @@
+# Proposed alert rule — self-learned from repeated occurrences of this signal.
+#
+# THIS FILE IS A PROPOSAL FOR HUMAN REVIEW, NOT A LIVE RULE. detector.js does not read this
+# directory, and never will as part of this feature — activating this rule requires a
+# separate, human-authored change to detector.js's SIGNALS map. Merging this PR does not
+# turn detection on; it only records that a human reviewed and approved the rule text.
+service: ad
+signal_type: error_rate
+promql: 'sum by (service_name) (rate(traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR"}[2m])) / sum by (service_name) (rate(traces_span_metrics_calls_total[2m]))'
+baseline_mean: 0.051439259495378545
+baseline_stddev: 0.06857454502016772
+z_threshold: 3
+generated_by: "agent (self-learned from 4 recurrences)"
+derived_from_incidents: ["inc-mslmj8p6-ac46", "inc-mslm5tqa-a85b", "inc-mslm55us-cd47", "inc-mslmjvrz-5bbf"]
+rationale: |
+  ad/error_rate has now recurred 11 times. Prior occurrences: inc-mslmj8p6-ac46 ("no headline", root cause: unrecorded); inc-mslm5tqa-a85b ("no headline", root cause: unrecorded); inc-mslm55us-cd47 ("no headline", root cause: unrecorded). A permanent alert rule on this signal would catch the next recurrence directly, without waiting for a fresh agent investigation each time.
+false_positive_note: |
+  Reuses the same z>=3 threshold already active in live detection (baseline 0.051439259495378545 +/- 0.06857454502016772) — false-positive risk is identical to detection's own, not higher.
