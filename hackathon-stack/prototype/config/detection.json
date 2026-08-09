@@ -7,5 +7,7 @@
   "recovery_clean_checks_required": 2,
   "baseline_ewma_alpha": 0.2,
   "discovery_refresh_ms": 600000,
-  "rca_max_turns": 8
+  "rca_max_turns": 8,
+  "topology_refresh_ms": 60000,
+  "topology_trace_sample_size": 3
 }

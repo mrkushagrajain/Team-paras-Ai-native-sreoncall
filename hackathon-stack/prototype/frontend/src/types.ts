@@ -93,3 +93,61 @@ export interface TraceEvent {
   type: string;
   [key: string]: unknown;
 }
+
+// Mirrors src/topology.js's cache shape exactly — see its refresh().
+export interface TopologyOverlayEntry {
+  incident_id: string;
+  cited_evidence: string;
+}
+
+export interface TopologyNode {
+  id: string;
+  health: "critical" | "recovering" | "nominal";
+  on_active_investigation: TopologyOverlayEntry[] | null;
+}
+
+export interface TopologyEdge {
+  from: string;
+  to: string;
+  call_count: number;
+  sample_span_name: string;
+  sample_trace_id: string;
+  on_active_investigation: TopologyOverlayEntry[] | null;
+}
+
+export interface TopologySnapshot {
+  nodes: TopologyNode[];
+  edges: TopologyEdge[];
+  lastRefreshed: number;
+  lastError: string | null;
+}
+
+// Mirrors src/correlate.js's persisted record shape exactly.
+export interface CorrelationGroup {
+  incident_ids: string[];
+  shared_cause_summary: string;
+  cited_evidence: string[];
+}
+
+export interface CorrelationRecord {
+  generated_at: string;
+  open_incident_ids: string[];
+  groups: CorrelationGroup[];
+  independent_note: string;
+  error?: string;
+}
+
+export interface ActivatedSignalEvent {
+  incident_id: string;
+  ts: string;
+  activated_signal: unknown;
+}
+
+// Mirrors src/server.js's GET /api/command-center rollup exactly.
+export interface CommandCenterData {
+  correlation: CorrelationRecord | null;
+  open_incidents: IncidentSummary[];
+  awaiting_approval_count: number;
+  recently_activated_signals: ActivatedSignalEvent[];
+  topology_summary: { node_count: number; unhealthy_count: number };
+}

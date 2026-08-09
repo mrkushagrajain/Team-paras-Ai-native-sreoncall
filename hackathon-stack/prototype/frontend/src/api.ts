@@ -1,4 +1,4 @@
-import type { IncidentHead, IncidentSummary, TraceEvent } from "./types";
+import type { CommandCenterData, IncidentHead, IncidentSummary, TopologySnapshot, TraceEvent } from "./types";
 
 async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   const res = await fetch("/api" + path, opts);
@@ -34,4 +34,9 @@ export const api = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ question }),
     }),
+
+  getTopology: () => request<TopologySnapshot>("/topology"),
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- raw OTLP trace shape, see lgtm-client.js
+  getTraceRaw: (traceId: string) => request<any>(`/trace/${traceId}/raw`),
+  getCommandCenter: () => request<CommandCenterData>("/command-center"),
 };

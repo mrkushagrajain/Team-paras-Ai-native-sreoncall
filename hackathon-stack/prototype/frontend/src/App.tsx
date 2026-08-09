@@ -3,8 +3,15 @@ import type { IncidentSummary } from "./types";
 import { api } from "./api";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadView } from "./components/ThreadView";
+import { CommandCenterView } from "./components/CommandCenterView";
+import { TopologyView } from "./components/TopologyView";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
+import { TooltipProvider } from "./components/ui/tooltip";
+
+type Tab = "command-center" | "incidents" | "topology";
 
 export function App() {
+  const [tab, setTab] = useState<Tab>("command-center");
   const [incidents, setIncidents] = useState<IncidentSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [newIds, setNewIds] = useState<Set<string>>(new Set());
@@ -47,29 +54,57 @@ export function App() {
     });
   }
 
+  // Shared by Command Center's incident rows and Topology's investigation-overlay tooltip — both
+  // land on the exact same, structurally-unmodified Sidebar+ThreadView flow, just via a different
+  // door in.
+  function jumpToIncident(id: string) {
+    selectThread(id);
+    setTab("incidents");
+  }
+
   const open = incidents.filter((i) => i.status !== "resolved" && i.status !== "closed").length;
   const awaiting = incidents.filter((i) => i.status === "awaiting_approval").length;
 
   return (
-    <div className="app">
-      <header>
-        <div className="brand">
-          <span className="dot">●</span> SREonCall — live
-        </div>
-        <div className="counts">
-          {open} open · {awaiting} awaiting you
-        </div>
-      </header>
-      <main>
-        <Sidebar incidents={incidents} selectedId={selectedId} newIds={newIds} onSelect={selectThread} />
-        <div className="chat-col">
-          {selectedId ? (
-            <ThreadView key={selectedId} incidentId={selectedId} />
-          ) : (
-            <div className="empty">No incident selected yet — the agent opens threads here on its own.</div>
-          )}
-        </div>
-      </main>
-    </div>
+    <TooltipProvider>
+      <div className="app">
+        <header>
+          <div className="brand">
+            <span className="dot">●</span> SREonCall — live
+          </div>
+          <div className="counts">
+            {open} open · {awaiting} awaiting you
+          </div>
+        </header>
+        <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="app-tabs">
+          <TabsList variant="line" className="app-nav">
+            <TabsTrigger value="command-center">Command Center</TabsTrigger>
+            <TabsTrigger value="incidents">Incidents</TabsTrigger>
+            <TabsTrigger value="topology">Topology</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="command-center" className="app-tab-content">
+            <CommandCenterView onOpenIncident={jumpToIncident} onOpenTopology={() => setTab("topology")} />
+          </TabsContent>
+
+          <TabsContent value="incidents" className="app-tab-content">
+            <main>
+              <Sidebar incidents={incidents} selectedId={selectedId} newIds={newIds} onSelect={selectThread} />
+              <div className="chat-col">
+                {selectedId ? (
+                  <ThreadView key={selectedId} incidentId={selectedId} />
+                ) : (
+                  <div className="empty">No incident selected yet — the agent opens threads here on its own.</div>
+                )}
+              </div>
+            </main>
+          </TabsContent>
+
+          <TabsContent value="topology" className="app-tab-content">
+            <TopologyView onOpenIncident={jumpToIncident} />
+          </TabsContent>
+        </Tabs>
+      </div>
+    </TooltipProvider>
   );
 }

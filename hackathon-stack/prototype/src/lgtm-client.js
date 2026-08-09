@@ -64,6 +64,17 @@ async function searchTraces(tagFilter, limit = 5) {
   return res.json();
 }
 
+// New: full trace by ID. searchTraces only returns per-trace summaries (root service, duration)
+// with no span detail; this returns the complete OTLP-shaped batches (resource.attributes +
+// spans with spanId/parentSpanId), needed to walk parent->child spans across service.name
+// boundaries and derive real, citable service-to-service call edges (topology.js). GET only,
+// same read-only contract as every other function in this file.
+async function getTraceById(traceId) {
+  const res = await fetch(`${TEMPO_URL}/api/traces/${encodeURIComponent(traceId)}`, { headers });
+  if (!res.ok) throw new Error(`Tempo trace fetch failed: ${res.status} ${await res.text()}`);
+  return res.json();
+}
+
 module.exports = {
   queryMetric,
   queryMetricRange,
@@ -71,4 +82,5 @@ module.exports = {
   listLabelValues,
   queryLogs,
   searchTraces,
+  getTraceById,
 };

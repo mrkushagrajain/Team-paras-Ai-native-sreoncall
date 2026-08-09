@@ -20,6 +20,7 @@ const cfg = require("../config/detection.json");
 const lgtm = require("./lgtm-client");
 const discovery = require("./discovery");
 const store = require("./store");
+const correlate = require("./correlate");
 
 // Human-gated activation registry — a SEPARATE, additive detection path from SIGNALS below.
 // The only writer is scripts/activate-alert-rule.js, a standalone human-run script with zero
@@ -435,6 +436,13 @@ async function tick(rcaAgent, postmortem) {
   }
 
   await recheckOpenIncidents(rcaAgent, postmortem);
+
+  // Cross-incident correlation — same "fires on real state change" placement as
+  // recheckOpenIncidents above, not a timer or a click. correlate.js itself no-ops unless the
+  // set of open incident ids actually changed and a cooldown has elapsed.
+  correlate.maybeCorrelate(store.getOpenIncidentIds()).catch((err) => {
+    console.error("[correlate] maybeCorrelate failed:", err.message);
+  });
 }
 
 function rebuildActiveFromDisk() {

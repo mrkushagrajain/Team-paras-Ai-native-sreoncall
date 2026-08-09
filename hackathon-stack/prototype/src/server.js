@@ -11,6 +11,10 @@ const { URL } = require("url");
 const store = require("./store");
 const actions = require("./actions");
 const qa = require("./qa");
+const topology = require("./topology");
+const correlate = require("./correlate");
+const lgtm = require("./lgtm-client");
+const cfg = require("../config/detection.json");
 
 const PORT = process.env.DASHBOARD_PORT || 4477;
 const PUBLIC_DIR = path.join(__dirname, "..", "frontend", "dist");
@@ -128,6 +132,57 @@ async function handleApi(req, res, url) {
       const body = await readBody(req);
       const answer = await qa.ask(parts[2], body.question);
       return sendJson(res, 200, { answer });
+    }
+
+    // Live service-dependency graph, sampled from real Tempo traces — see topology.js. Triggers
+    // a refresh only if the cache is stale, same ensureFresh pattern discovery.js uses elsewhere.
+    if (req.method === "GET" && parts.length === 2 && parts[1] === "topology") {
+      const snapshot = await topology.ensureFresh(cfg.topology_refresh_ms);
+      return sendJson(res, 200, snapshot);
+    }
+
+    // Thin read-only passthrough used by the Topology view's edge-citation modal, so a cited
+    // sample_trace_id can be independently re-fetched and its parent/child span chain verified,
+    // not just trusted as a string. Same GET-only contract as every lgtm-client.js call.
+    if (req.method === "GET" && parts.length === 4 && parts[1] === "trace" && parts[3] === "raw") {
+      const trace = await lgtm.getTraceById(parts[2]);
+      return sendJson(res, 200, trace);
+    }
+
+    // Command Center rollup — already-real data (open incidents, pending approvals, topology
+    // health) plus the latest cross-incident correlation output. No new numbers invented here.
+    if (req.method === "GET" && parts.length === 2 && parts[1] === "command-center") {
+      const openIncidents = store.listIncidents().filter((r) =>
+        ["open", "investigating", "awaiting_approval", "monitoring"].includes(r.status)
+      );
+      const awaitingApprovalCount = openIncidents.filter((r) => r.status === "awaiting_approval").length;
+
+      // Recently agent-activated learned signals: scan each incident's own trace for the
+      // learning_updated{activated:true} event scripts/activate-alert-rule.js appends on the
+      // source incident when a human promotes a proposal — same event, no new event type.
+      const activatedEvents = [];
+      for (const row of store.listIncidents()) {
+        for (const ev of store.getTrace(row.id)) {
+          if (ev.type === "learning_updated" && ev.activated) {
+            activatedEvents.push({ incident_id: row.id, ts: ev.ts, activated_signal: ev.activated_signal });
+          }
+        }
+      }
+      activatedEvents.sort((a, b) => new Date(b.ts) - new Date(a.ts));
+
+      const topologySnapshot = topology.getSnapshot();
+      const unhealthyCount = (topologySnapshot.nodes || []).filter((n) => n.health !== "nominal").length;
+
+      return sendJson(res, 200, {
+        correlation: correlate.loadLatest(),
+        open_incidents: openIncidents,
+        awaiting_approval_count: awaitingApprovalCount,
+        recently_activated_signals: activatedEvents.slice(0, 5),
+        topology_summary: {
+          node_count: (topologySnapshot.nodes || []).length,
+          unhealthy_count: unhealthyCount,
+        },
+      });
     }
 
     sendJson(res, 404, { error: "no such route" });
