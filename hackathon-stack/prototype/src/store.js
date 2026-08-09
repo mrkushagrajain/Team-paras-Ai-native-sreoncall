@@ -92,7 +92,11 @@ function foldEvent(head, event) {
     case "recovery_check":
       return { ...next, recovery_checks: [...(head.recovery_checks || []), event] };
     case "postmortem_generated":
-      return { ...next, postmortem_path: event.path };
+      // Keeps the full structured postmortem on the head, not just its markdown path — lets
+      // readers (e.g. learning.js) fall back to a real cited root cause for incidents that
+      // resolved via recovery_check before the RCA loop ever called submit_hypothesis, instead
+      // of treating "no hypothesis" as "no analysis exists at all."
+      return { ...next, postmortem_path: event.path, postmortem: event.postmortem || null };
     default:
       return next; // tool_call / assistant_text are trace-only, not folded into the head
   }
@@ -111,6 +115,7 @@ function appendEvent(id, partialEvent) {
     id,
     status: nextHead.status,
     service: nextHead.service,
+    signal_type: nextHead.signal_type,
     updated_at: nextHead.updated_at,
     created_at: idx[id]?.created_at || nextHead.updated_at,
     headline: nextHead.latest_hypothesis?.headline || null,

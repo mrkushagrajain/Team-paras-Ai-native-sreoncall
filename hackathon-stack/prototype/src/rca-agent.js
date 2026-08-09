@@ -10,6 +10,7 @@ const discovery = require("./discovery");
 const store = require("./store");
 const llm = require("./llm-client");
 const actions = require("./actions");
+const learning = require("./learning");
 
 const SYSTEM_PROMPT = `You are an SRE investigating a live anomaly in a production-like system.
 You do NOT know the cause in advance. Gather evidence with the tools before concluding.
@@ -29,7 +30,13 @@ Rules:
 - Investigate efficiently. Once you have enough independent evidence to support a confident
   root cause, call submit_hypothesis. Don't call tools you don't need.
 - When recommending actions, prefer the smallest reversible fix first (e.g. toggling off a
-  fault flag) over a code-level fix, unless the evidence shows the issue isn't flag-related.`;
+  fault flag) over a code-level fix, unless the evidence shows the issue isn't flag-related.
+- Any block marked "ADVISORY CONTEXT ONLY" describes outcomes of PAST incidents on this same
+  service+signal. It is a prior, not proof — it exists to calibrate judgment (e.g. don't
+  re-recommend an action a human has already rejected twice without a different rationale this
+  time), never to substitute for gathering fresh evidence on THIS incident.
+- If your conclusion for this incident matches a past one, say explicitly why the current
+  evidence independently supports it — don't cite the past outcome as the reason.`;
 
 const TOOL_DEFS = [
   {
@@ -250,6 +257,30 @@ async function runLoop(incidentId, messages) {
   store.appendEvent(incidentId, { type: "status_change", from: head.status, to: "investigating_stalled" });
 }
 
+// Advisory-only pattern history — never fed in on a first-ever occurrence (recurrence_count 0),
+// and always headed explicitly so the model can't mistake it for evidence about THIS incident.
+// See the two SYSTEM_PROMPT sentences above for the matching calibration-vs-proof framing.
+function buildAdvisoryContextBlock(head) {
+  const priors = learning.getPriors(head.service, head.signal_type, head.id);
+  if (priors.recurrence_count === 0) return "";
+
+  const o = priors.outcomes;
+  const mostRecent = priors.prior_incidents[0];
+  const recentLine = mostRecent
+    ? `Most recent prior hypothesis (${mostRecent.id}): "${mostRecent.headline || "(no headline)"}" — ` +
+      `root cause: "${mostRecent.root_cause || "(unrecorded)"}".`
+    : "";
+
+  return (
+    `\n\nADVISORY CONTEXT ONLY (not evidence for this incident):\n` +
+    `Pattern history for (service=${head.service}, signal=${head.signal_type}): ` +
+    `${priors.recurrence_count} prior incident(s) with this exact signal. ` +
+    `Past outcomes on proposed actions: ${o.approved_as_is} approved as-is, ` +
+    `${o.approved_after_edit} approved after human edited them, ${o.rejected} rejected. ` +
+    `${recentLine}`
+  );
+}
+
 function initialUserMessage(head) {
   return (
     `New anomaly detected on entity "${head.service}".\n` +
@@ -258,7 +289,8 @@ function initialUserMessage(head) {
     `Current value: ${head.detected.current_value}, baseline mean: ${head.detected.baseline_mean}, ` +
     `baseline stddev: ${head.detected.baseline_stddev}, z-score: ${head.detected.z_score}\n` +
     `Detection reason: ${head.detected.reason}\n\n` +
-    `Investigate the root cause using the tools available. Cite evidence for every claim.`
+    `Investigate the root cause using the tools available. Cite evidence for every claim.` +
+    buildAdvisoryContextBlock(head)
   );
 }
 
@@ -279,7 +311,8 @@ async function reinvestigate(incidentId, { note }) {
     `Your previous hypothesis: ${priorHypothesis}\n\n` +
     `New evidence: ${note}\n\n` +
     `Confirm your previous hypothesis, or revise it (contradicts_previous_hypothesis=true with a ` +
-    `revision_note) if this evidence doesn't fit. Use tools to check before deciding.`;
+    `revision_note) if this evidence doesn't fit. Use tools to check before deciding.` +
+    buildAdvisoryContextBlock(head);
   const messages = [{ role: "user", content: message }];
   if (head.status !== "investigating") {
     store.appendEvent(incidentId, { type: "status_change", from: head.status, to: "investigating" });

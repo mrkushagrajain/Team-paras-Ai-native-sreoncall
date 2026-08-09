@@ -156,6 +156,39 @@ function renderEvent(ev: TraceEvent, head: IncidentHead, onChanged: () => void) 
       );
     }
 
+    // learning.js recordOutcome: appendEvent(id, { type: "learning_updated", scope, priors }) —
+    // priors is the same shape learning.getPriors() returns (recurrence_count/outcomes/
+    // prior_incidents/alert_rule_proposal_id), computed fresh from real incident history, never
+    // invented prose. Expandable so a judge can click through to the actual cited incidents.
+    case "learning_updated": {
+      const scope = (ev.scope ?? {}) as any;
+      const priors = (ev.priors ?? {}) as any;
+      const o = priors.outcomes ?? {};
+      const priorIncidents = (priors.prior_incidents ?? []) as any[];
+      return (
+        <AgentRow key={ev.seq} time={t}>
+          <div>
+            🧠 <strong>Learned from history</strong> — {priors.recurrence_count ?? 0} prior incident(s) on{" "}
+            <code>{scope.service}</code>/<code>{scope.signal_type}</code>, {o.approved_as_is ?? 0} approved
+            as-is, {o.approved_after_edit ?? 0} approved after edit, {o.rejected ?? 0} rejected
+          </div>
+          {priorIncidents.length > 0 && (
+            <details>
+              <summary>cited prior incidents ({priorIncidents.length})</summary>
+              <ul>
+                {priorIncidents.map((p, i) => (
+                  <li key={i}>
+                    <code>{p.id}</code> — {p.headline || "(no headline)"}
+                    <div className="kv">root cause: {p.root_cause || "(unrecorded)"}</div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </AgentRow>
+      );
+    }
+
     // postmortem.js: appendEvent(id, { type: "postmortem_generated", path, postmortem }).
     case "postmortem_generated": {
       const pm = (ev.postmortem ?? {}) as any;
