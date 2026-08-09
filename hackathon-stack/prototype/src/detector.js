@@ -330,6 +330,14 @@ async function handleCandidate(candidate, rcaAgent) {
   return head;
 }
 
+// Must stay the exact inverse of the breach predicate in evaluateSignal() (zBreach || floorJump)
+// below — confirmed live 2026-08-09 via a controlled paymentUnreachable fault: the old version
+// here only ever re-checked the z-score half of that OR, so a floor_jump-detected incident (z
+// under threshold, but an absolute jump over cfg.absolute_error_floor_jump — exactly how
+// error_rate signals get caught early) could get marked "clean" on the very next tick with the
+// metric provably UNCHANGED, because z alone never crossed cfg.z_threshold_k in either check.
+// Recomputing both halves here, the same way, is what makes "resolved" actually mean "the thing
+// that opened this is no longer true" instead of "the half of it we happened to re-test passed."
 function isWithinBaseline(value, mean, stddev, def) {
   if (value === null || Number.isNaN(value)) {
     // For a "drop"/silence signal, absence of data on a recheck IS the bad condition being
@@ -338,13 +346,10 @@ function isWithinBaseline(value, mean, stddev, def) {
     // treat "no data" as "nothing bad observable"; there, no rows genuinely means nothing to flag.
     return def.direction !== "drop";
   }
-  if (stddev > 1e-9) {
-    return def.direction === "drop"
-      ? (value - mean) / stddev > -cfg.z_threshold_k
-      : (value - mean) / stddev < cfg.z_threshold_k;
-  }
-  if (def.useFloorJump) return value - mean < cfg.absolute_error_floor_jump;
-  return true;
+  const z = stddev > 1e-9 ? (value - mean) / stddev : null;
+  const zBreach = z !== null && (def.direction === "drop" ? z <= -cfg.z_threshold_k : z >= cfg.z_threshold_k);
+  const floorJump = def.useFloorJump && value - mean >= cfg.absolute_error_floor_jump;
+  return !zBreach && !floorJump;
 }
 
 function countTrailingClean(recoveryChecks) {

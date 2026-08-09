@@ -8,38 +8,43 @@ import { api } from "../api";
 export function AskBar({ incidentId, onAsked }: { incidentId: string; onAsked: () => void }) {
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function submit() {
     const q = question.trim();
     if (!q || busy) return;
     setBusy(true);
+    setError(null);
     setQuestion("");
     try {
       await api.ask(incidentId, q);
       onAsked();
     } catch (err) {
-      alert("Ask failed: " + (err as Error).message);
+      setError("Ask failed: " + (err as Error).message);
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className="ask-bar">
-      <input
-        className="ask-input"
-        type="text"
-        placeholder='Ask this thread a follow-up, e.g. "why didn&#39;t you check cart first?"'
-        value={question}
-        disabled={busy}
-        onChange={(e) => setQuestion(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") submit();
-        }}
-      />
-      <button onClick={submit} disabled={busy}>
-        {busy ? "Asking…" : "Ask"}
-      </button>
+    <div className="ask-bar-wrap">
+      {error && <div className="inline-error">{error}</div>}
+      <div className="ask-bar">
+        <input
+          className="ask-input"
+          type="text"
+          placeholder='Ask this thread a follow-up, e.g. "why didn&#39;t you check cart first?"'
+          value={question}
+          disabled={busy}
+          onChange={(e) => setQuestion(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") submit();
+          }}
+        />
+        <button onClick={submit} disabled={busy}>
+          {busy ? "Asking…" : "Ask"}
+        </button>
+      </div>
     </div>
   );
 }

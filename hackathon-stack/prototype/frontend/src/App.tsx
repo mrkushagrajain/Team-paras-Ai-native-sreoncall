@@ -15,11 +15,26 @@ export function App() {
   const [incidents, setIncidents] = useState<IncidentSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [newIds, setNewIds] = useState<Set<string>>(new Set());
+  const [connectionLost, setConnectionLost] = useState(false);
   const knownIds = useRef<Set<string>>(new Set());
   const firstLoad = useRef(true);
+  const consecutiveFailures = useRef(0);
 
   const refresh = useCallback(async () => {
-    const list = await api.listIncidents();
+    let list: IncidentSummary[];
+    try {
+      list = await api.listIncidents();
+    } catch (err) {
+      // A dead API should never look like "nothing new happened" — surface it, don't blank
+      // the board or freeze mid-refresh. Two consecutive misses before flagging it so a single
+      // dropped poll tick doesn't flash a banner for a non-issue.
+      consecutiveFailures.current += 1;
+      if (consecutiveFailures.current >= 2) setConnectionLost(true);
+      console.error("refresh failed:", err);
+      return;
+    }
+    consecutiveFailures.current = 0;
+    setConnectionLost(false);
     // A row entering this list unprompted — never from a "new chat" button — IS the Agency
     // signal this UI exists to surface.
     const fresh = list.filter((i) => !knownIds.current.has(i.id));
@@ -75,6 +90,7 @@ export function App() {
             <span className="sub">live</span>
           </div>
           <div className="counts">
+            {connectionLost && <span className="conn-banner">⚠ live updates paused — retrying…</span>}
             {open} open · {awaiting} awaiting you
           </div>
         </header>

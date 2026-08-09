@@ -11,7 +11,8 @@
   "scripts": {
     "start": "node src/cli.js",
     "dashboard": "node src/server.js",
-    "build:frontend": "cd frontend && npm install && npm run build"
+    "build:frontend": "cd frontend && npm install && npm run build",
+    "mcp": "node src/mcp-server.js"
   },
   "dependencies": {}
 }

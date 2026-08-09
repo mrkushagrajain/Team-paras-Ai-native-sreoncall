@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { IncidentHead, TraceEvent } from "../types";
 import { api } from "../api";
 import { AgentRow, HumanRow, Divider } from "./Bubble";
 import { EvidenceTable } from "./EvidenceTable";
+import { PostmortemDetail } from "./PostmortemDetail";
+import { RecoveryChecks } from "./RecoveryChecks";
 import { Badge } from "./Badge";
 import { ProposalCard } from "./ProposalCard";
 import { AskBar } from "./AskBar";
@@ -16,10 +18,10 @@ function fmtTime(ts?: string) {
 }
 
 // Renders one trace event as one (or two, for a Q&A pair) chat bubbles. This is the direct port
-// of the old buildThreadHtml switch — same event types, same curated omissions (recovery_check
-// stays out of the curated flow and only shows up in the raw trace <details> below), same
-// reasoning for each: every bubble here is a rendering of something store.js actually persisted,
-// never prose invented on the client.
+// of the old buildThreadHtml switch — same event types, same reasoning for each: every bubble
+// here is a rendering of something store.js actually persisted, never prose invented on the
+// client. recovery_check is grouped separately by renderTrace below rather than handled inline
+// here, since a run of them needs to collapse into one bubble, not one-per-tick.
 function renderEvent(ev: TraceEvent, head: IncidentHead, onChanged: () => void) {
   const t = fmtTime(ev.ts as string | undefined);
 
@@ -260,17 +262,52 @@ function renderEvent(ev: TraceEvent, head: IncidentHead, onChanged: () => void) 
           <div className="kv">root cause: {pm.root_cause}</div>
           <div className="kv">action taken: {pm.action_taken}</div>
           {Boolean(ev.path) && <div className="kv">{String(ev.path)}</div>}
-          <details>
-            <summary>full postmortem</summary>
-            <pre className="raw-trace">{JSON.stringify(pm, null, 2)}</pre>
-          </details>
+          <PostmortemDetail pm={pm} />
         </AgentRow>
       );
     }
 
+    // Handled as a group by renderTrace below (a run of consecutive recovery_checks collapses
+    // into one RecoveryChecks bubble) — a lone recovery_check reaching here (shouldn't happen
+    // once grouping runs, but kept as a safe fallback) still gets a real bubble, not nothing.
+    case "recovery_check":
+      return (
+        <AgentRow key={ev.seq} time={t} note>
+          <RecoveryChecks events={[ev]} />
+        </AgentRow>
+      );
+
     default:
       return null;
   }
+}
+
+// recovery_check fires on every poll tick while an incident is investigating — often several in
+// a row, all but the last usually unchanged. Groups consecutive runs of them together so they
+// render as one RecoveryChecks bubble instead of one bubble per tick (still real per-tick data,
+// just not one row of noise per row of noise).
+function renderTrace(trace: TraceEvent[], head: IncidentHead, onChanged: () => void) {
+  const out: ReactNode[] = [];
+  let i = 0;
+  while (i < trace.length) {
+    const ev = trace[i];
+    if (ev.type === "recovery_check") {
+      const group: TraceEvent[] = [];
+      while (i < trace.length && trace[i].type === "recovery_check") {
+        group.push(trace[i]);
+        i++;
+      }
+      out.push(
+        <AgentRow key={`recovery-${group[0].seq}`} time={fmtTime(group[group.length - 1].ts as string | undefined)} note>
+          <RecoveryChecks events={group} />
+        </AgentRow>
+      );
+      continue;
+    }
+    out.push(renderEvent(ev, head, onChanged));
+    i++;
+  }
+  return out;
 }
 
 export function ThreadView({ incidentId }: { incidentId: string }) {
@@ -320,10 +357,13 @@ export function ThreadView({ incidentId }: { incidentId: string }) {
         <Badge status={head.status} />
       </div>
       <div className="thread">
-        {trace.map((ev) => renderEvent(ev, head, refresh))}
+        {renderTrace(trace, head, refresh)}
         <div ref={bottomRef} />
+        {/* Escape hatch for auditing, not a substitute for the curated bubbles above — every
+            event here already has a real rendering (recovery_check included, via renderTrace),
+            so this is for verifying the raw record matches the UI, not for reading day-to-day. */}
         <details>
-          <summary>Full raw trace ({trace.length} events)</summary>
+          <summary>Raw trace, for audit ({trace.length} events)</summary>
           <pre className="raw-trace">{JSON.stringify(trace, null, 2)}</pre>
         </details>
       </div>
