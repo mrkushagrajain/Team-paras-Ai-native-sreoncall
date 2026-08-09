@@ -1,0 +1,18 @@
+# Proposed alert rule — self-learned from repeated occurrences of this signal.
+#
+# THIS FILE IS A PROPOSAL FOR HUMAN REVIEW, NOT A LIVE RULE. detector.js does not read this
+# directory, and never will as part of this feature — activating this rule requires a
+# separate, human-authored change to detector.js's SIGNALS map. Merging this PR does not
+# turn detection on; it only records that a human reviewed and approved the rule text.
+service: frontend
+signal_type: traffic_volume
+promql: 'sum by (service_name) (rate(traces_span_metrics_calls_total[2m]))'
+baseline_mean: 0.06666666705024764
+baseline_stddev: 3.189665002828714e-8
+z_threshold: 3
+generated_by: "agent (self-learned from 4 recurrences)"
+derived_from_incidents: ["inc-mslslqli-c892", "inc-mslskgce-d86a", "inc-mslsj616-1389", "inc-mslth0pm-5982"]
+rationale: |
+  frontend/traffic_volume has now recurred 11 times. Prior occurrences: inc-mslslqli-c892 ("Inc-MSLSLQLI-C892: Frontend Service Traffic Volume Silence Incident", root cause: The root cause appears to be a sudden and unexplained silence in traffic, as indicated by the detection signal with value 0.); inc-mslskgce-d86a ("no headline", root cause: unrecorded); inc-mslsj616-1389 ("no headline", root cause: unrecorded). A permanent alert rule on this signal would catch the next recurrence directly, without waiting for a fresh agent investigation each time.
+false_positive_note: |
+  Reuses the same z>=3 threshold already active in live detection (baseline 0.06666666705024764 +/- 3.189665002828714e-8) — false-positive risk is identical to detection's own, not higher.
