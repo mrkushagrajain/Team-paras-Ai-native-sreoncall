@@ -1,0 +1,15 @@
+# Proposed new signal type — the agent noticed an anomalous metric mid-investigation that
+# isn't one of detector.js's built-in SIGNALS families.
+#
+# THIS FILE IS A PROPOSAL FOR HUMAN REVIEW, NOT A LIVE SIGNAL. detector.js does not read this
+# directory — activating it requires a human to run scripts/activate-alert-rule.js against
+# this incident's proposal. Merging this PR only records that a human reviewed the proposed
+# query; it does not turn detection on by itself.
+signal_type: queue_depth_verify_test
+entity_label: service_name
+direction: rise
+promql: 'sum(rate(queue_messages_total[5m])) by (service_name)'
+observed_value: 42 msgs/s (manual test value, not a real observation)
+source_incident: "inc-mslexzhh-8d2d"
+rationale: |
+  MANUAL TEST: verifying actions.createProposal -> determineAction -> executeProposal -> buildSignalTypePR path works end-to-end, and that scripts/activate-alert-rule.js + detector.js adaptive bootstrap correctly handle a propose_signal_type-sourced entry. This proposal/PR is a code-path integration test, not a real finding from a real incident investigation.
